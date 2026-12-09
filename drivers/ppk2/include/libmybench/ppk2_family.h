@@ -37,12 +37,21 @@
 #define LIBMYBENCH_PPK2_FAMILY_H
 
 #include "libmybench/device.h"
+#include "libmybench/plugin.h"
 
 #ifdef __cplusplus
 extern "C" {
 #endif
 
-/** Register the family "ppk2" (hardware when the serial transport is built, and the simulator). */
+/**
+ * The family "ppk2" (hardware when the serial transport is built, and the simulator) as a
+ * plugin description. The same family ships as the plugin lmb-ppk2, which lmb_load_plugins
+ * finds; an application that links it statically (WebAssembly) registers it with
+ * lmb_register_plugin(ctx, lmb_ppk2_plugin()).
+ */
+LMB_API const lmb_plugin *lmb_ppk2_plugin(void);
+
+/** lmb_register_plugin(ctx, lmb_ppk2_plugin()). */
 LMB_API int lmb_ppk2_register(lmb_context *ctx);
 
 /* Simulator controls, for tests and demos. LMB_ERR_INVALID_ARG unless dev is a simulated PPK2.

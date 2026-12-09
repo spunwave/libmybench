@@ -4,13 +4,14 @@
 # libmybench: the open device library of MYBENCH. Plain C11, no Qt. Each device family is its
 # own target under drivers/, switched on and off with LIBMYBENCH_DRIVER_<FAMILY>.
 cmake_minimum_required(VERSION 3.16)
-project(libmybench VERSION 0.1.0 LANGUAGES C)
+project(libmybench VERSION 0.2.0 LANGUAGES C)
 
 set(CMAKE_AUTOMOC OFF)
 set(CMAKE_AUTORCC OFF)
 set(CMAKE_AUTOUIC OFF)
 
 option(LIBMYBENCH_DRIVER_PPK2 "Build the Nordic PPK2 driver" ON)
+option(LIBMYBENCH_PLUGINS "Build the drivers as plugins (lmb-<name>, installed to lib/libmybench/plugins)" ON)
 option(LIBMYBENCH_TRANSPORT_SERIAL "Build the serial-port transport (needed by the PPK2 device layer)" ON)
 option(LIBMYBENCH_BUILD_TESTS "Build the unit tests" ON)
 option(LIBMYBENCH_BUILD_TOOLS "Build the command-line tools" ON)
