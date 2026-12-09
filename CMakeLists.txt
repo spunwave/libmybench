@@ -26,6 +26,16 @@ endif()
 set(CMAKE_C_VISIBILITY_PRESET hidden)
 
 include(GNUInstallDirs)
+# A relocatable install (the libmybench download package is a folder put anywhere): the tools
+# find the libraries in ../lib, the libraries each other next to themselves. Left alone when an
+# enclosing project or the command line chose the run-time path.
+if(CMAKE_SOURCE_DIR STREQUAL PROJECT_SOURCE_DIR AND NOT DEFINED CMAKE_INSTALL_RPATH)
+    if(APPLE)
+        set(CMAKE_INSTALL_RPATH "@loader_path/../${CMAKE_INSTALL_LIBDIR};@loader_path")
+    elseif(UNIX)
+        set(CMAKE_INSTALL_RPATH "\$ORIGIN/../${CMAKE_INSTALL_LIBDIR};\$ORIGIN")
+    endif()
+endif()
 
 # Windows finds DLLs next to the executable, not through an rpath: with BUILD_SHARED_LIBS the
 # tests and tools would miss the libraries built in other folders, and the "DLL not found" dialog
