@@ -46,6 +46,9 @@ endif()
 include(cmake/LibmybenchModule.cmake)
 
 if(LIBMYBENCH_FUZZ)
+    # Fuzzing builds instrument every object, and a plugin cannot carry the sanitizer runtime: the
+    # families are compiled in instead (libmybench::builtin).
+    set(LIBMYBENCH_PLUGINS OFF)
     # Coverage feedback from the library code itself, not only from the fuzz harnesses.
     add_compile_options(-fsanitize=fuzzer-no-link)
 endif()

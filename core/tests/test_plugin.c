@@ -97,13 +97,12 @@ static void test_load_dir(const char *dir)
     size_t loaded = 0;
     char dirs[2048];
     /* A missing folder in the list is skipped, the plugin's own folder twice loads it once. */
-    snprintf(dirs, sizeof dirs, "%s/missing%c%s%c%s", dir,
 #if defined(_WIN32)
-             ';', dir, ';', dir
+    const char sep = ';';
 #else
-             ':', dir, ':', dir
+    const char sep = ':';
 #endif
-    );
+    snprintf(dirs, sizeof dirs, "%s/missing%c%s%c%s", dir, sep, dir, sep, dir);
     CHECK(lmb_load_plugins(ctx, dirs, &loaded) == LMB_OK);
     CHECK(loaded == 1);
     size_t n = 0;

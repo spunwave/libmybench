@@ -17,7 +17,7 @@ if(LIBMYBENCH_BUILD_TESTS)
     add_library(lmb_test_plugin MODULE tests/test_plugin_module.c)
     target_include_directories(lmb_test_plugin PRIVATE ${PROJECT_SOURCE_DIR}/include)
     set_target_properties(lmb_test_plugin PROPERTIES PREFIX "" OUTPUT_NAME lmb-test-plugin
-        C_VISIBILITY_PRESET hidden LIBRARY_OUTPUT_DIRECTORY ${CMAKE_CURRENT_BINARY_DIR}/test-plugins)
+        C_VISIBILITY_PRESET hidden LIBRARY_OUTPUT_DIRECTORY $<1:${CMAKE_CURRENT_BINARY_DIR}/test-plugins>)  # $<1:>: no Debug/ or Release/ below it
     if(NOT BUILD_SHARED_LIBS)
         target_compile_definitions(lmb_test_plugin PRIVATE LIBMYBENCH_STATIC)
     endif()

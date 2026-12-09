@@ -61,7 +61,7 @@ if(LIBMYBENCH_PLUGINS AND NOT EMSCRIPTEN)
     libmybench_warnings(libmybench_ppk2_plugin)
     libmybench_plugin(libmybench_ppk2_plugin)
     set_target_properties(libmybench_ppk2_plugin PROPERTIES OUTPUT_NAME lmb-ppk2
-        LIBRARY_OUTPUT_DIRECTORY ${PROJECT_BINARY_DIR}/plugins)
+        LIBRARY_OUTPUT_DIRECTORY $<1:${PROJECT_BINARY_DIR}/plugins>)   # $<1:>: no Debug/ or Release/ below it
     install(TARGETS libmybench_ppk2_plugin
         LIBRARY DESTINATION ${CMAKE_INSTALL_LIBDIR}/libmybench/plugins
         RUNTIME DESTINATION ${CMAKE_INSTALL_LIBDIR}/libmybench/plugins)
