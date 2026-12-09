@@ -32,8 +32,13 @@ static void usage(void)
     fprintf(stderr,
             "usage: lmb-tool list [--no-sim | --sim-only]\n"
             "       lmb-tool info --device ID\n"
+            "       lmb-tool selftest --device ID\n"
             "       lmb-tool stream --device ID [--seconds S] [--supply external|internal] [--volts V]\n"
-            "                       [--power] [--csv]\n");
+            "                       [--power] [--csv]\n"
+            "       lmb-tool plugins      plugins found and how loading went\n"
+            "       lmb-tool problems     devices present but unusable, and why\n"
+            "options for every command: --plugin FILE (load this plugin; repeatable), --no-plugins\n"
+            "(skip the plugin folders; LMB_PLUGIN_PATH adds folders)\n");
 }
 
 static void print_facets(uint32_t mask)
@@ -73,6 +78,21 @@ static int cmd_list(lmb_context *ctx, uint32_t flags)
     return 0;
 }
 
+static void print_channels(void *self, int (*get)(void *, uint32_t, lmb_analog_channel_info *), uint32_t n)
+{
+    if (!get)
+        return;
+    for (uint32_t c = 0; c < n; c++) {
+        lmb_analog_channel_info ci = LMB_SIZED(lmb_analog_channel_info);
+        if (get(self, c, &ci) != LMB_OK)
+            continue;
+        printf("  %u %s (group %u%s):", c, ci.name, ci.group, (ci.flags & LMB_CHANNEL_TIMED_ONLY) ? ", timed only" : "");
+        for (uint32_t r = 0; r < ci.range_count && r < LMB_ANALOG_MAX_RANGES; r++)
+            printf(" +-%g V", ci.ranges_v[r]);
+        printf("\n");
+    }
+}
+
 static int cmd_info(lmb_device *dev)
 {
     lmb_device_info info;
@@ -99,6 +119,113 @@ static int cmd_info(lmb_device *dev)
         if (li->get_info(li->self, &si) == LMB_OK)
             printf("logic-input: %u lines, %.0f S/s\n", si.lines, si.sample_rate_hz);
     }
+    const lmb_analog_input *ai;
+    if (lmb_device_analog_input(dev, &ai) == LMB_OK && LMB_HAS(ai, get_info)) {
+        lmb_analog_info in = LMB_SIZED(lmb_analog_info);
+        if (ai->get_info(ai->self, &in) == LMB_OK) {
+            printf("analog-input: %u channels, up to %u per task, %.4g..%.0f S/s\n", in.channels,
+                   in.max_task_channels, in.min_rate_hz, in.max_rate_hz);
+            print_channels(ai->self, ai->get_channel_info, in.channels);
+        }
+    }
+    const lmb_analog_output *ao;
+    if (lmb_device_analog_output(dev, &ao) == LMB_OK && LMB_HAS(ao, get_info)) {
+        lmb_analog_info in = LMB_SIZED(lmb_analog_info);
+        if (ao->get_info(ao->self, &in) == LMB_OK) {
+            printf("analog-output: %u channels, up to %u per task, %.4g..%.0f S/s\n", in.channels,
+                   in.max_task_channels, in.min_rate_hz, in.max_rate_hz);
+            print_channels(ao->self, ao->get_channel_info, in.channels);
+        }
+    }
+    const lmb_digital_io *dio;
+    if (lmb_device_digital_io(dev, &dio) == LMB_OK && LMB_HAS(dio, get_info)) {
+        lmb_digital_io_info di = LMB_SIZED(lmb_digital_io_info);
+        if (dio->get_info(dio->self, &di) == LMB_OK)
+            printf("digital-io: %u lines\n", di.lines);
+    }
+    const lmb_counter *ctr;
+    if (lmb_device_counter(dev, &ctr) == LMB_OK && LMB_HAS(ctr, get_info)) {
+        lmb_counter_info ci = LMB_SIZED(lmb_counter_info);
+        if (ctr->get_info(ctr->self, &ci) == LMB_OK)
+            printf("counter: measurements 0x%x, options 0x%x, timebase %.0f Hz\n", ci.measurements, ci.options,
+                   ci.timebase_hz);
+    }
+    const lmb_frequency_output *fo;
+    if (lmb_device_frequency_output(dev, &fo) == LMB_OK && LMB_HAS(fo, get_info)) {
+        lmb_frequency_output_info fi = LMB_SIZED(lmb_frequency_output_info);
+        if (fo->get_info(fo->self, &fi) == LMB_OK)
+            printf("frequency-output: line %u, %.4g..%.4g Hz\n", fi.line, fi.min_hz, fi.max_hz);
+    }
+    const lmb_dmm *dmm;
+    if (lmb_device_dmm(dev, &dmm) == LMB_OK && LMB_HAS(dmm, ranges)) {
+        for (int f = LMB_DMM_DC_VOLTS; f <= LMB_DMM_CONTINUITY; f++) {
+            lmb_dmm_range r[16];
+            size_t n = 0;
+            if (dmm->ranges(dmm->self, f, r, 16, &n) != LMB_OK || n == 0)
+                continue;
+            printf("dmm function %d:", f);
+            for (size_t i = 0; i < n && i < 16; i++)
+                printf(" %s%s", r[i].label, (r[i].flags & LMB_DMM_RANGE_UNSUPPORTED) ? "(-)" : "");
+            printf("\n");
+        }
+    }
+    const lmb_maintenance *mt;
+    if (lmb_device_maintenance(dev, &mt) == LMB_OK && LMB_HAS(mt, properties)) {
+        lmb_property p[32];
+        size_t n = 0;
+        if (mt->properties(mt->self, p, 32, &n) == LMB_OK)
+            for (size_t i = 0; i < n && i < 32; i++)
+                printf("%s: %s: %s\n", p[i].section, p[i].name, p[i].value);
+    }
+    return 0;
+}
+
+static int cmd_selftest(lmb_device *dev)
+{
+    const lmb_maintenance *mt;
+    int rc = lmb_device_maintenance(dev, &mt);
+    if (rc != LMB_OK || !LMB_HAS(mt, self_test))
+        return fail("self-test", rc != LMB_OK ? rc : LMB_ERR_UNSUPPORTED);
+    lmb_check c[32];
+    size_t n = 0;
+    rc = mt->self_test(mt->self, c, 32, &n);
+    if (rc != LMB_OK)
+        return fail("self-test", rc);
+    int ok = n > 0;
+    for (size_t i = 0; i < n && i < 32; i++) {
+        printf("%s\t%s\t%s\n", c[i].ok ? "PASS" : "FAIL", c[i].name, c[i].detail);
+        ok = ok && c[i].ok;
+    }
+    return ok ? 0 : 1;
+}
+
+static int cmd_plugins(lmb_context *ctx)
+{
+    size_t n = 0;
+    lmb_plugin_info p[32];
+    const int rc = lmb_list_plugins(ctx, p, 32, &n);
+    if (rc != LMB_OK)
+        return fail("plugins", rc);
+    if (n == 0)
+        printf("no plugins found\n");
+    for (size_t i = 0; i < n && i < 32; i++)
+        printf("%s\t%s\t%s\t%u families\t%s\t%s\n", p[i].name[0] ? p[i].name : "-",
+               p[i].version[0] ? p[i].version : "-", p[i].status == LMB_OK ? "loaded" : lmb_strerror(p[i].status),
+               p[i].families, p[i].path[0] ? p[i].path : "(linked in)", p[i].licence);
+    return 0;
+}
+
+static int cmd_problems(lmb_context *ctx)
+{
+    size_t n = 0;
+    lmb_device_problem p[16];
+    const int rc = lmb_list_problems(ctx, p, 16, &n);
+    if (rc != LMB_OK)
+        return fail("problems", rc);
+    if (n == 0)
+        printf("none\n");
+    for (size_t i = 0; i < n && i < 16; i++)
+        printf("%s\t%s\t%s\t%s\n", p[i].family, p[i].where, p[i].driver[0] ? p[i].driver : "-", p[i].detail);
     return 0;
 }
 
@@ -230,6 +357,8 @@ int main(int argc, char **argv)
     const char *cmd = argv[1];
     opts o = {NULL, 1.0, 0.0, LMB_SUPPLY_NONE, 0, 0};
     uint32_t flags = 0;
+    const char *plugin_files[16];
+    int nplugin_files = 0, no_plugins = 0;
     for (int i = 2; i < argc; i++) {
         const char *a = argv[i];
         const int more = i + 1 < argc;
@@ -254,17 +383,24 @@ int main(int argc, char **argv)
             flags |= LMB_ENUM_NO_SIMULATED;
         else if (!strcmp(a, "--sim-only"))
             flags |= LMB_ENUM_ONLY_SIMULATED;
+        else if (!strcmp(a, "--plugin") && more && nplugin_files < 16)
+            plugin_files[nplugin_files++] = argv[++i];
+        else if (!strcmp(a, "--no-plugins"))
+            no_plugins = 1;
         else {
             usage();
             return 2;
         }
     }
     const int is_list = !strcmp(cmd, "list"), is_info = !strcmp(cmd, "info"), is_stream = !strcmp(cmd, "stream");
-    if (!is_list && !is_info && !is_stream) {
+    const int is_selftest = !strcmp(cmd, "selftest"), is_plugins = !strcmp(cmd, "plugins"),
+              is_problems = !strcmp(cmd, "problems");
+    const int needs_device = is_info || is_stream || is_selftest;
+    if (!is_list && !needs_device && !is_plugins && !is_problems) {
         usage();
         return 2;
     }
-    if (!is_list && (!o.device || o.seconds <= 0.0 || !isfinite(o.seconds))) {
+    if (needs_device && (!o.device || o.seconds <= 0.0 || !isfinite(o.seconds))) {
         usage();
         return 2;
     }
@@ -277,16 +413,28 @@ int main(int argc, char **argv)
         lmb_context_free(ctx);
         return fail("start", rc);
     }
+    for (int i = 0; i < nplugin_files; i++) {
+        lmb_plugin_info pi;
+        const int prc = lmb_load_plugin(ctx, plugin_files[i], &pi);
+        if (prc != LMB_OK)
+            fprintf(stderr, "lmb-tool: plugin %s: %s\n", plugin_files[i], lmb_strerror(prc));
+    }
+    if (!no_plugins)
+        (void)lmb_load_plugins(ctx, NULL, NULL);
     int status = 0;
     if (is_list) {
         status = cmd_list(ctx, flags);
+    } else if (is_plugins) {
+        status = cmd_plugins(ctx);
+    } else if (is_problems) {
+        status = cmd_problems(ctx);
     } else {
         lmb_device *dev = NULL;
         rc = lmb_device_open(ctx, o.device, &dev);
         if (rc != LMB_OK) {
             status = fail(o.device, rc);
         } else {
-            status = is_info ? cmd_info(dev) : cmd_stream(dev, &o);
+            status = is_info ? cmd_info(dev) : is_selftest ? cmd_selftest(dev) : cmd_stream(dev, &o);
             lmb_device_close(dev);
         }
     }

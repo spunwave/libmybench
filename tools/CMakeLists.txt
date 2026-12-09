@@ -9,7 +9,10 @@ libmybench_warnings(lmb-tool)
 install(TARGETS lmb-tool RUNTIME DESTINATION ${CMAKE_INSTALL_BINDIR})
 
 if(LIBMYBENCH_BUILD_TESTS AND LIBMYBENCH_DRIVER_PPK2)
-    add_test(NAME lmb_tool COMMAND ${CMAKE_COMMAND} -DTOOL=$<TARGET_FILE:lmb-tool>
+    if(TARGET lmb_test_plugin)
+        set(_plugin_arg -DPLUGIN=$<TARGET_FILE:lmb_test_plugin>)
+    endif()
+    add_test(NAME lmb_tool COMMAND ${CMAKE_COMMAND} -DTOOL=$<TARGET_FILE:lmb-tool> ${_plugin_arg}
         -P ${CMAKE_CURRENT_SOURCE_DIR}/tool_smoke.cmake)
     set_tests_properties(lmb_tool PROPERTIES TIMEOUT 60)
 endif()
