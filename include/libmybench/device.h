@@ -34,7 +34,7 @@ extern "C" {
 #endif
 
 /** The ABI this header describes. Bumped only by an incompatible change. */
-#define LMB_ABI_VERSION 1u
+#define LMB_ABI_VERSION 2u
 
 /** The ABI the loaded library was built with (check it against LMB_ABI_VERSION at start-up). */
 LMB_API uint32_t lmb_abi_version(void);
@@ -54,7 +54,11 @@ typedef enum lmb_status {
     LMB_ERR_IO = -11,          /**< transport or protocol failure */
     LMB_ERR_NO_MEM = -12,
     LMB_ERR_EXISTS = -13,      /**< duplicate registration */
-    LMB_ERR_OVERFLOW = -14     /**< data was lost because the caller did not read fast enough */
+    LMB_ERR_OVERFLOW = -14,    /**< data was lost because the caller did not read fast enough */
+    LMB_ERR_UNDERFLOW = -15,   /**< an output ran out of data because the caller did not write fast enough */
+    LMB_ERR_DRIVER = -16,      /**< the operating system gave the device to a driver this library cannot use
+                                    (lmb_list_problems says which and what to do) */
+    LMB_ERR_FIRMWARE = -17     /**< the device's firmware is too old for this operation */
 } lmb_status;
 
 /** Description of an lmb_status (static string, never NULL). */
@@ -69,6 +73,10 @@ typedef enum lmb_facet_kind {
     LMB_FACET_ANALOG_OUTPUT = 5,  /**< voltage outputs, hardware-timed or on demand */
     LMB_FACET_DIGITAL_IO = 6,     /**< static digital lines with a direction each */
     LMB_FACET_SIM_CONTROL = 7,    /**< simulated devices only: load, lost samples, unplug and replug */
+    LMB_FACET_COUNTER = 8,        /**< counter/timer: edge count, frequency, period, encoders, pulse train */
+    LMB_FACET_FREQUENCY_OUTPUT = 9, /**< a fixed square-wave generator */
+    LMB_FACET_DMM = 10,           /**< multimeter: functions, ranges, one reading at a time */
+    LMB_FACET_MAINTENANCE = 11,   /**< reset, self-test, stored calibration, device properties */
     LMB_FACET_KIND_END_
 } lmb_facet_kind;
 
@@ -205,6 +213,84 @@ typedef void (*lmb_hotplug_fn)(void *user, lmb_hotplug_event event, const lmb_de
  * LMB_ERR_UNSUPPORTED. Use lmb_poll_events.
  */
 LMB_API int lmb_set_hotplug(lmb_context *ctx, lmb_hotplug_fn cb, void *user);
+
+/* ------------------------------------------------------------------------------------------ */
+/* Devices that are present but cannot be used                                                */
+
+/** Why a device that is plugged in is not listed (or cannot be opened). Values are only appended. */
+typedef enum lmb_problem_kind {
+    LMB_PROBLEM_OTHER = 1,           /**< see `detail` */
+    LMB_PROBLEM_NO_DRIVER = 2,       /**< no driver at all: the system does not offer the device to programs
+                                          (Windows: bind its own WinUSB driver to it) */
+    LMB_PROBLEM_VENDOR_DRIVER = 3,   /**< the vendor's own software has the device (its driver is bound) */
+    LMB_PROBLEM_OTHER_DRIVER = 4,    /**< some other driver this library cannot use is bound */
+    LMB_PROBLEM_ACCESS = 5,          /**< the system refuses access (Linux: udev rule missing) */
+    LMB_PROBLEM_BUSY = 6             /**< another program holds it */
+} lmb_problem_kind;
+
+/** One device that is present but unusable. Frozen layout (arrays of it cross the ABI). */
+typedef struct lmb_device_problem {
+    char family[32];      /**< the family that found it ("mydaq") */
+    char where[200];      /**< how the system names it: Windows device instance id, USB location, port */
+    char serial[64];      /**< serial number when known, else "" */
+    char driver[64];      /**< the driver bound to it when known ("NI-DAQmx", a service name), else "" */
+    char detail[256];     /**< one sentence for a person, in English */
+    int32_t kind;         /**< lmb_problem_kind; an unknown value is something newer than the caller */
+    uint32_t os_code;     /**< the system's own problem code (Windows CM_PROB_*), 0 if none */
+    uint32_t reserved[6];
+} lmb_device_problem;
+
+/**
+ * Ask every family for devices that are plugged in but cannot be used, with the reason (no
+ * driver, the vendor's driver, permissions). Up to cap entries into out, *count gets the total.
+ * Meant for a "why is my device not listed?" hint; it may be slower than lmb_enumerate.
+ */
+LMB_API int lmb_list_problems(lmb_context *ctx, lmb_device_problem *out, size_t cap, size_t *count);
+
+/* ------------------------------------------------------------------------------------------ */
+/* Plugins: families in a separate binary, loaded at run time                                  */
+
+/** What a plugin is and how its loading went. Frozen layout. */
+typedef struct lmb_plugin_info {
+    char name[32];        /**< the plugin's own name ("mybench-ni"), "" when it could not be read */
+    char version[32];     /**< its version ("0.2.0") */
+    char licence[128];    /**< a short licence line ("proprietary: mybench-ni binary licence 1.1") */
+    char path[512];       /**< file it was loaded from (UTF-8); "" for one registered statically */
+    int32_t status;       /**< LMB_OK, or why it was not used: LMB_ERR_ABI (built for another ABI),
+                               LMB_ERR_EXISTS (a plugin of that name came first), LMB_ERR_IO (not a plugin,
+                               or the system could not load it), LMB_ERR_UNSUPPORTED (no loader here) */
+    uint32_t families;    /**< how many families it registered */
+    uint32_t reserved[6];
+} lmb_plugin_info;
+
+/**
+ * Load one plugin file (a shared library exporting lmb_plugin_entry, see plugin.h) and register
+ * its families in ctx. *info (may be NULL) is filled either way. LMB_ERR_UNSUPPORTED where the
+ * platform has no run-time loading (WebAssembly): there, link the plugin and call
+ * lmb_register_plugin.
+ */
+LMB_API int lmb_load_plugin(lmb_context *ctx, const char *path, lmb_plugin_info *info);
+
+/**
+ * Look for plugins and load every one found; a missing folder is not an error, and nothing found
+ * is LMB_OK with *loaded = 0 (the context then has its built-in families only). Folders, in this
+ * order (a plugin name found twice is used from the first place only):
+ *   1. every folder in the environment variable LMB_PLUGIN_PATH (':' separated, ';' on Windows);
+ *   2. `dirs` (same separator), when not NULL: the application's own places;
+ *   3. next to the executable: <exe dir>/plugins, <exe dir>/../lib/libmybench/plugins, and on
+ *      macOS <exe dir>/../PlugIns/libmybench (inside an app bundle);
+ *   4. the user's folder: ~/.local/lib/libmybench/plugins (Linux),
+ *      ~/Library/Application Support/libmybench/plugins (macOS),
+ *      %LOCALAPPDATA%\libmybench\plugins (Windows);
+ *   5. the library's install prefix: <prefix>/lib/libmybench/plugins (not on Windows).
+ * Only files ending in .so, .dylib or .dll are tried. Call it from one thread after
+ * lmb_context_new, before the context is shared, like any registration.
+ * *loaded (may be NULL) gets the number of plugins now registered.
+ */
+LMB_API int lmb_load_plugins(lmb_context *ctx, const char *dirs, size_t *loaded);
+
+/** The plugins this context tried, loaded or not, in the order tried. *count gets the total. */
+LMB_API int lmb_list_plugins(lmb_context *ctx, lmb_plugin_info *out, size_t cap, size_t *count);
 
 /* ------------------------------------------------------------------------------------------ */
 /* Built-in families                                                                          */

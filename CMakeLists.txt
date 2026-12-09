@@ -4,13 +4,14 @@
 # libmybench: the open device library of MYBENCH. Plain C11, no Qt. Each device family is its
 # own target under drivers/, switched on and off with LIBMYBENCH_DRIVER_<FAMILY>.
 cmake_minimum_required(VERSION 3.16)
-project(libmybench VERSION 0.1.0 LANGUAGES C)
+project(libmybench VERSION 0.2.0 LANGUAGES C)
 
 set(CMAKE_AUTOMOC OFF)
 set(CMAKE_AUTORCC OFF)
 set(CMAKE_AUTOUIC OFF)
 
 option(LIBMYBENCH_DRIVER_PPK2 "Build the Nordic PPK2 driver" ON)
+option(LIBMYBENCH_PLUGINS "Build the drivers as plugins (lmb-<name>, installed to lib/libmybench/plugins)" ON)
 option(LIBMYBENCH_TRANSPORT_SERIAL "Build the serial-port transport (needed by the PPK2 device layer)" ON)
 option(LIBMYBENCH_BUILD_TESTS "Build the unit tests" ON)
 option(LIBMYBENCH_BUILD_TOOLS "Build the command-line tools" ON)
@@ -25,6 +26,16 @@ endif()
 set(CMAKE_C_VISIBILITY_PRESET hidden)
 
 include(GNUInstallDirs)
+# A relocatable install (the libmybench download package is a folder put anywhere): the tools
+# find the libraries in ../lib, the libraries each other next to themselves. Left alone when an
+# enclosing project or the command line chose the run-time path.
+if(CMAKE_SOURCE_DIR STREQUAL PROJECT_SOURCE_DIR AND NOT DEFINED CMAKE_INSTALL_RPATH)
+    if(APPLE)
+        set(CMAKE_INSTALL_RPATH "@loader_path/../${CMAKE_INSTALL_LIBDIR};@loader_path")
+    elseif(UNIX)
+        set(CMAKE_INSTALL_RPATH "\$ORIGIN/../${CMAKE_INSTALL_LIBDIR};\$ORIGIN")
+    endif()
+endif()
 
 # Windows finds DLLs next to the executable, not through an rpath: with BUILD_SHARED_LIBS the
 # tests and tools would miss the libraries built in other folders, and the "DLL not found" dialog
@@ -35,6 +46,9 @@ endif()
 include(cmake/LibmybenchModule.cmake)
 
 if(LIBMYBENCH_FUZZ)
+    # Fuzzing builds instrument every object, and a plugin cannot carry the sanitizer runtime: the
+    # families are compiled in instead (libmybench::builtin).
+    set(LIBMYBENCH_PLUGINS OFF)
     # Coverage feedback from the library code itself, not only from the fuzz harnesses.
     add_compile_options(-fsanitize=fuzzer-no-link)
 endif()

@@ -15,6 +15,7 @@
 
 #include "libmybench/driver.h"
 #include "libmybench/facets.h"
+#include "libmybench/plugin.h"
 #include "libmybench/ppk2.h"
 #ifdef LMB_PPK2_HAVE_SERIAL
 #include "libmybench/ppk2_dev.h"
@@ -903,16 +904,40 @@ static int fam_open(void *user, const char *id, lmb_device_ops *ops, lmb_device_
     return LMB_ERR_NOT_FOUND;
 }
 
+static int fam_new(size_t index, lmb_family *out)
+{
+    if (index != 0)
+        return LMB_ERR_NOT_FOUND;
+    memset(out, 0, sizeof *out);
+    out->abi_version = LMB_ABI_VERSION;
+    out->size = sizeof *out;
+    out->name = FAMILY;
+    out->enumerate = fam_enumerate;
+    out->open = fam_open;
+    return LMB_OK;
+}
+
+static const lmb_plugin k_plugin = {
+    LMB_ABI_VERSION, sizeof(lmb_plugin), "ppk2", LMB_PPK2_VERSION, "MPL-2.0", fam_new,
+};
+
+const lmb_plugin *lmb_ppk2_plugin(void)
+{
+    return &k_plugin;
+}
+
+#if defined(LMB_PPK2_PLUGIN)
+/* The module lmb-ppk2: needs nothing from libmybench at run time, so none of the functions
+ * below (they call into the library) is in it. */
+LMB_PLUGIN_EXPORT const lmb_plugin *lmb_plugin_entry(void);
+const lmb_plugin *lmb_plugin_entry(void)
+{
+    return &k_plugin;
+}
+#else
 int lmb_ppk2_register(lmb_context *ctx)
 {
-    lmb_family f;
-    memset(&f, 0, sizeof f);
-    f.abi_version = LMB_ABI_VERSION;
-    f.size = sizeof f;
-    f.name = FAMILY;
-    f.enumerate = fam_enumerate;
-    f.open = fam_open;
-    return lmb_context_register_family(ctx, &f);
+    return lmb_register_plugin(ctx, &k_plugin);
 }
 
 /* ---- simulator controls ---- */
@@ -940,3 +965,4 @@ int lmb_ppk2_sim_disconnect(lmb_device *dev)
     p2dev *d = sim_of(dev);
     return d ? sc_disconnect(d) : LMB_ERR_INVALID_ARG;
 }
+#endif /* LMB_PPK2_PLUGIN */

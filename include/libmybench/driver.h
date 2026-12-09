@@ -14,7 +14,7 @@
  * core owns the lmb_device handle, the busy check and the facet validation, so a driver only
  * contains its own logic. Families register explicitly (no static constructors, which don't
  * survive static libraries and WebAssembly); a registration function per family is the whole
- * coupling, and a family can later live in a plugin loaded at run time without changing this.
+ * coupling. A family in a separate binary hands the same lmb_family over through plugin.h.
  *
  * Rules for drivers:
  *   - No global mutable state: everything hangs off the `user` pointer and the open device.
@@ -59,6 +59,9 @@ typedef struct lmb_family {
     int (*open)(void *user, const char *id, lmb_device_ops *ops, lmb_device_info *info);
     /** Called when the context is freed, after its devices were closed. Optional. */
     void (*destroy)(void *user);
+    /** Devices of this family that are present but unusable, like lmb_list_problems (up to cap into
+     *  out, *count = total). Optional (NULL: none). Added in ABI 2. */
+    int (*problems)(void *user, lmb_device_problem *out, size_t cap, size_t *count);
 } lmb_family;
 
 /**

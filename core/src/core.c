@@ -6,10 +6,17 @@
  */
 /* Registry, enumeration, open and close, facet lookup (device.h, driver.h). No family-specific code. */
 
-#include "libmybench/driver.h"
+#include "libmybench/plugin.h"
 
+#include "plugin_os.h"
+
+#include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+
+#ifndef LMB_INSTALL_LIBDIR
+#define LMB_INSTALL_LIBDIR ""
+#endif
 
 typedef struct fam_node {
     lmb_family f;
@@ -39,6 +46,13 @@ struct lmb_context {
     size_t nsnap;
     lmb_event *queue;
     size_t nqueue, capqueue;
+
+    /* Plugins tried, in order; handle is NULL for a static one or one that failed. */
+    struct plugin_entry {
+        lmb_plugin_info info;
+        void *handle;
+    } *plugins;
+    size_t nplugins, capplugins;
 };
 
 /* Common start of every facet vtable. */
@@ -71,6 +85,9 @@ const char *lmb_strerror(int code)
     case LMB_ERR_NO_MEM: return "out of memory";
     case LMB_ERR_EXISTS: return "already registered";
     case LMB_ERR_OVERFLOW: return "data lost: not read fast enough";
+    case LMB_ERR_UNDERFLOW: return "output ran out of data: not written fast enough";
+    case LMB_ERR_DRIVER: return "the system gave the device to another driver";
+    case LMB_ERR_FIRMWARE: return "the device firmware is too old for this";
     default: return "unknown error";
     }
 }
@@ -85,6 +102,10 @@ const char *lmb_facet_name(int kind)
     case LMB_FACET_ANALOG_OUTPUT: return "analog-output";
     case LMB_FACET_DIGITAL_IO: return "digital-io";
     case LMB_FACET_SIM_CONTROL: return "sim-control";
+    case LMB_FACET_COUNTER: return "counter";
+    case LMB_FACET_FREQUENCY_OUTPUT: return "frequency-output";
+    case LMB_FACET_DMM: return "dmm";
+    case LMB_FACET_MAINTENANCE: return "maintenance";
     default: return "?";
     }
 }
@@ -131,6 +152,10 @@ void lmb_context_free(lmb_context *ctx)
         free(n);
         n = next;
     }
+    /* After the families' destroy: nothing of a plugin's code runs any more. */
+    for (size_t i = 0; i < ctx->nplugins; i++)
+        lmb_os_dl_close(ctx->plugins[i].handle);
+    free(ctx->plugins);
     lmb_mutex_free(ctx->mu);
     lmb_mutex_free(ctx->poll_mu);
     free(ctx->snap);
@@ -425,4 +450,224 @@ int lmb_set_hotplug(lmb_context *ctx, lmb_hotplug_fn cb, void *user)
         return LMB_ERR_INVALID_ARG;
     (void)cb;
     return LMB_ERR_UNSUPPORTED;
+}
+
+/* ---- devices present but unusable ---- */
+
+int lmb_list_problems(lmb_context *ctx, lmb_device_problem *out, size_t cap, size_t *count)
+{
+    if (!ctx || !count || (cap && !out))
+        return LMB_ERR_INVALID_ARG;
+    size_t total = 0;
+    for (const fam_node *n = ctx->fams; n; n = n->next) {
+        if (!n->f.problems)
+            continue;
+        const size_t room = total < cap ? cap - total : 0;
+        size_t found = 0;
+        if (n->f.problems(n->f.user, room ? out + total : NULL, room, &found) != LMB_OK)
+            continue;
+        for (size_t i = 0; i < found && i < room; i++) {
+            lmb_device_problem *p = &out[total + i];
+            if (!p->family[0])
+                snprintf(p->family, sizeof p->family, "%s", n->name);
+        }
+        total += found;
+    }
+    *count = total;
+    return LMB_OK;
+}
+
+/* ---- plugins ---- */
+
+static void copy_text(char *dst, size_t cap, const char *src)
+{
+    snprintf(dst, cap, "%s", src ? src : "");
+}
+
+static struct plugin_entry *add_plugin_entry(lmb_context *ctx)
+{
+    if (ctx->nplugins == ctx->capplugins) {
+        const size_t cap = ctx->capplugins ? ctx->capplugins * 2 : 4;
+        struct plugin_entry *p = realloc(ctx->plugins, cap * sizeof *p);
+        if (!p)
+            return NULL;
+        ctx->plugins = p;
+        ctx->capplugins = cap;
+    }
+    struct plugin_entry *e = &ctx->plugins[ctx->nplugins++];
+    memset(e, 0, sizeof *e);
+    return e;
+}
+
+static int plugin_name_taken(const lmb_context *ctx, const struct plugin_entry *self, const char *name)
+{
+    for (size_t i = 0; i < ctx->nplugins; i++)
+        if (&ctx->plugins[i] != self && ctx->plugins[i].info.status == LMB_OK &&
+            strcmp(ctx->plugins[i].info.name, name) == 0)
+            return 1;
+    return 0;
+}
+
+/* Check a plugin's description and register its families; fills e->info. */
+static int attach_plugin(lmb_context *ctx, const lmb_plugin *p, struct plugin_entry *e)
+{
+    if (!p || p->abi_version != LMB_ABI_VERSION || p->size < sizeof *p)
+        return LMB_ERR_ABI;
+    if (!p->name || !p->name[0] || strlen(p->name) >= sizeof e->info.name || !p->new_family)
+        return LMB_ERR_INVALID_ARG;
+    copy_text(e->info.name, sizeof e->info.name, p->name);
+    copy_text(e->info.version, sizeof e->info.version, p->version);
+    copy_text(e->info.licence, sizeof e->info.licence, p->licence);
+    if (plugin_name_taken(ctx, e, p->name))
+        return LMB_ERR_EXISTS;
+    int rc = LMB_OK;
+    for (size_t i = 0;; i++) {
+        lmb_family f;
+        memset(&f, 0, sizeof f);
+        const int got = p->new_family(i, &f);
+        if (got == LMB_ERR_NOT_FOUND)
+            break;
+        if (got != LMB_OK) {
+            rc = got;
+            break;
+        }
+        const int reg = lmb_context_register_family(ctx, &f);
+        if (reg != LMB_OK) {
+            if (f.destroy)
+                f.destroy(f.user);
+            rc = reg;
+            break;
+        }
+        e->info.families++;
+    }
+    return rc;
+}
+
+int lmb_register_plugin(lmb_context *ctx, const lmb_plugin *plugin)
+{
+    if (!ctx || !plugin)
+        return LMB_ERR_INVALID_ARG;
+    struct plugin_entry *e = add_plugin_entry(ctx);
+    if (!e)
+        return LMB_ERR_NO_MEM;
+    e->info.status = attach_plugin(ctx, plugin, e);
+    return e->info.status;
+}
+
+int lmb_load_plugin(lmb_context *ctx, const char *path, lmb_plugin_info *info)
+{
+    if (info)
+        memset(info, 0, sizeof *info);
+    if (!ctx || !path || !path[0])
+        return LMB_ERR_INVALID_ARG;
+    struct plugin_entry *e = add_plugin_entry(ctx);
+    if (!e)
+        return LMB_ERR_NO_MEM;
+    copy_text(e->info.path, sizeof e->info.path, path);
+    if (!lmb_os_can_load()) {
+        e->info.status = LMB_ERR_UNSUPPORTED;
+    } else if ((e->handle = lmb_os_dl_open(path)) == NULL) {
+        e->info.status = LMB_ERR_IO;
+    } else {
+        void *sym = lmb_os_dl_sym(e->handle, LMB_PLUGIN_ENTRY_NAME);
+        lmb_plugin_entry_fn entry = NULL;
+        memcpy(&entry, &sym, sizeof entry < sizeof sym ? sizeof entry : sizeof sym);
+        const lmb_plugin *p = entry ? entry() : NULL;
+        e->info.status = p ? attach_plugin(ctx, p, e) : LMB_ERR_IO;
+        /* A plugin that registered nothing is unloaded at once (unless families of it are live). */
+        if (e->info.status != LMB_OK && e->info.families == 0) {
+            lmb_os_dl_close(e->handle);
+            e->handle = NULL;
+        }
+    }
+    if (info)
+        *info = e->info;
+    return e->info.status;
+}
+
+typedef struct load_walk {
+    lmb_context *ctx;
+    size_t loaded;
+} load_walk;
+
+static void load_one(void *user, const char *path)
+{
+    load_walk *w = user;
+    for (size_t i = 0; i < w->ctx->nplugins; i++)
+        if (strcmp(w->ctx->plugins[i].info.path, path) == 0)
+            return; /* the same file through two folders of the list */
+    if (lmb_load_plugin(w->ctx, path, NULL) == LMB_OK)
+        w->loaded++;
+}
+
+static void load_dir_list(load_walk *w, const char *list)
+{
+    if (!list)
+        return;
+    const char *p = list;
+    while (*p) {
+        const char *end = strchr(p, LMB_PATH_LIST_SEP);
+        const size_t n = end ? (size_t)(end - p) : strlen(p);
+        if (n > 0 && n < 1024) {
+            char dir[1024];
+            memcpy(dir, p, n);
+            dir[n] = '\0';
+            lmb_os_each_library(dir, load_one, w);
+        }
+        if (!end)
+            break;
+        p = end + 1;
+    }
+}
+
+int lmb_load_plugins(lmb_context *ctx, const char *dirs, size_t *loaded)
+{
+    if (loaded)
+        *loaded = 0;
+    if (!ctx)
+        return LMB_ERR_INVALID_ARG;
+    if (!lmb_os_can_load())
+        return LMB_OK;
+    load_walk w = {ctx, 0};
+    char buf[4096];
+    if (lmb_os_getenv("LMB_PLUGIN_PATH", buf, sizeof buf) == 0)
+        load_dir_list(&w, buf);
+    load_dir_list(&w, dirs);
+    char exe[2048];
+    if (lmb_os_exe_dir(exe, sizeof exe) == 0) {
+#if defined(_WIN32)
+        const char sep = '\\';
+#else
+        const char sep = '/';
+#endif
+        snprintf(buf, sizeof buf, "%s%cplugins", exe, sep);
+        lmb_os_each_library(buf, load_one, &w);
+        snprintf(buf, sizeof buf, "%s%c..%clib%clibmybench%cplugins", exe, sep, sep, sep, sep);
+        lmb_os_each_library(buf, load_one, &w);
+#if defined(__APPLE__)
+        snprintf(buf, sizeof buf, "%s/../PlugIns/libmybench", exe);
+        lmb_os_each_library(buf, load_one, &w);
+#endif
+    }
+    if (lmb_os_user_plugin_dir(buf, sizeof buf) == 0)
+        lmb_os_each_library(buf, load_one, &w);
+#if !defined(_WIN32)
+    if (LMB_INSTALL_LIBDIR[0]) {
+        snprintf(buf, sizeof buf, "%s/libmybench/plugins", LMB_INSTALL_LIBDIR);
+        lmb_os_each_library(buf, load_one, &w);
+    }
+#endif
+    if (loaded)
+        *loaded = w.loaded;
+    return LMB_OK;
+}
+
+int lmb_list_plugins(lmb_context *ctx, lmb_plugin_info *out, size_t cap, size_t *count)
+{
+    if (!ctx || !count || (cap && !out))
+        return LMB_ERR_INVALID_ARG;
+    for (size_t i = 0; i < ctx->nplugins && i < cap; i++)
+        out[i] = ctx->plugins[i].info;
+    *count = ctx->nplugins;
+    return LMB_OK;
 }

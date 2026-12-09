@@ -15,12 +15,14 @@ MCP server, a web build, Python) and the device drivers. Each device family is o
 | Module | Device | Status |
 |---|---|---|
 | `core` (`libmybench::core`) | the device model | registry, enumeration, open/close, capability facets, error codes, ABI version: plain C ABI, see [docs/DEVICE-MODEL.md](docs/DEVICE-MODEL.md) |
-| `builtin` (`libmybench::builtin`) | | `lmb_register_builtin_families`: the families this build contains, so applications need no family-specific code |
-| `drivers/ppk2` (`libmybench::ppk2`) | Nordic Power Profiler Kit II | protocol core, simulator, device layer on the serial transport, `.ppk2` files (read and write), `ppk2-tool`; family of the device model (PowerSupply, CurrentStream, LogicInput, plus a simulated PPK2 `sim:ppk2` with the SimControl facet); tested end to end against the simulator, not yet on hardware |
+| `builtin` (`libmybench::builtin`) | | `lmb_register_builtin_families`: families compiled in (only where plugins are off, e.g. WebAssembly) |
+| `drivers/ppk2` (plugin `lmb-ppk2`, `libmybench::ppk2`) | Nordic Power Profiler Kit II | the plugin lmb-ppk2 (ships with the library); protocol core, simulator, device layer on the serial transport, `.ppk2` files (read and write), `ppk2-tool`; family of the device model (PowerSupply, CurrentStream, LogicInput, plus a simulated PPK2 `sim:ppk2` with the SimControl facet); tested end to end against the simulator, not yet on hardware |
 | `transports/serial` (`libmybench::serial`) | USB CDC and other serial ports | list ports with their USB ids and interface (Linux sysfs, macOS IOKit, Windows SetupAPI), open raw with DTR, timed reads, exclusive use (busy detection) |
 
-Hot-plug is polled (`lmb_poll_events`: arrived, left, status changed). Planned: the `AnalogInput`, `AnalogOutput` and `DigitalIO` facets
-(headers exist, shaped for the myDAQ, no driver yet), Counter and Dmm facets, Web Serial, the RP2
+Every family is a plugin, loaded at run time (`lmb_load_plugins`, see the Plugins section of
+[docs/DEVICE-MODEL.md](docs/DEVICE-MODEL.md)): lmb-ppk2 from this repository, and lmb-mybench-ni, the
+NI myDAQ (analog and digital I/O, counter, frequency output, DMM, calibration), a closed plugin
+distributed as a binary. Hot-plug is polled (`lmb_poll_events`: arrived, left, status changed). Planned: Web Serial, the RP2
 component tester, the DSP moved out of the app, and more file formats. The design and order of work are in
 MYBENCH's `docs/design/driver-architecture-options.md`.
 
@@ -31,7 +33,7 @@ Applications use three headers and no family-specific code (C11, `libmybench/dev
 ```c
 lmb_context *ctx;
 lmb_context_new(LMB_ABI_VERSION, &ctx);
-lmb_register_builtin_families(ctx);
+lmb_load_plugins(ctx, NULL, NULL);            // lmb-ppk2, lmb-mybench-ni, ... wherever they are installed
 
 lmb_device_info list[16]; size_t n;
 lmb_enumerate(ctx, 0, list, 16, &n);          // id, family, name, serial, transport, facets mask
