@@ -49,8 +49,10 @@ static void test_load_file(const char *path)
 
     lmb_device_info list[4];
     size_t n = 0;
-    CHECK(lmb_enumerate(ctx, 0, list, 4, &n) == LMB_OK);
+    CHECK(lmb_enumerate(ctx, LMB_ENUM_NO_SIMULATED, list, 4, &n) == LMB_OK);
     CHECK(n == 1 && strcmp(list[0].id, "tplug:1") == 0);
+    CHECK(lmb_enumerate(ctx, 0, list, 4, &n) == LMB_OK);
+    CHECK(n == 2 && strcmp(list[1].id, "sim:tplug") == 0 && list[1].simulated);
 
     lmb_device *dev = NULL;
     CHECK(lmb_device_open(ctx, "tplug:1", &dev) == LMB_OK);
@@ -61,6 +63,34 @@ static void test_load_file(const char *path)
         CHECK(dio->write(dio->self, 0x5, 0xf) == LMB_OK);
         CHECK(dio->read(dio->self, &v) == LMB_OK && v == 0x5);
         CHECK(!LMB_HAS(dio, set_direction));
+    }
+    CHECK(lmb_device_sim_control(dev, NULL) != LMB_OK);
+    lmb_device_close(dev);
+
+    /* The simulated device: named parameters through SimControl. */
+    CHECK(lmb_device_open(ctx, "sim:tplug", &dev) == LMB_OK);
+    const lmb_sim_control *sc = NULL;
+    CHECK(lmb_device_sim_control(dev, &sc) == LMB_OK);
+    if (sc) {
+        CHECK(LMB_HAS(sc, set_text) && !LMB_HAS(sc, set_load));
+        lmb_sim_parameter ps[8];
+        size_t np = 0;
+        CHECK(sc->parameters(sc->self, NULL, 0, &np) == LMB_OK && np == 5);
+        CHECK(sc->parameters(sc->self, ps, 2, &np) == LMB_OK && np == 5);
+        CHECK(strcmp(ps[1].name, "mode") == 0 && ps[1].kind == LMB_SIM_CHOICE && strcmp(ps[1].choices, "sine|square") == 0);
+        double v = -1;
+        CHECK(sc->set_number(sc->self, "gain", 2.5) == LMB_OK);
+        CHECK(sc->get_number(sc->self, "gain", &v) == LMB_OK && v == 2.5);
+        CHECK(sc->set_number(sc->self, "gain", 11) == LMB_ERR_INVALID_ARG);
+        CHECK(sc->set_number(sc->self, "resets", 1) == LMB_ERR_UNSUPPORTED);
+        CHECK(sc->set_number(sc->self, "nope", 1) == LMB_ERR_NOT_FOUND);
+        CHECK(sc->set_number(sc->self, "reset", 0) == LMB_OK);
+        CHECK(sc->get_number(sc->self, "gain", &v) == LMB_OK && v == 0);
+        CHECK(sc->get_number(sc->self, "resets", &v) == LMB_OK && v == 1);
+        char text[8];
+        CHECK(sc->set_text(sc->self, "note", "hello") == LMB_OK);
+        CHECK(sc->get_text(sc->self, "note", text, sizeof text) == LMB_OK && strcmp(text, "hello") == 0);
+        CHECK(sc->get_text(sc->self, "note", text, 3) == LMB_ERR_INVALID_ARG);
     }
     lmb_device_close(dev);
 
@@ -106,7 +136,7 @@ static void test_load_dir(const char *dir)
     CHECK(lmb_load_plugins(ctx, dirs, &loaded) == LMB_OK);
     CHECK(loaded == 1);
     size_t n = 0;
-    CHECK(lmb_enumerate(ctx, 0, NULL, 0, &n) == LMB_OK && n == 1);
+    CHECK(lmb_enumerate(ctx, LMB_ENUM_NO_SIMULATED, NULL, 0, &n) == LMB_OK && n == 1);
     lmb_context_free(ctx);
 
     /* No plugin anywhere: fine, nothing loaded. */

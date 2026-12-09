@@ -120,6 +120,14 @@ open device works again; restart a stream that was running). Hardware never has 
 `lmb_device_info.facets` tells beforehand whether the controls exist. The family functions
 (`lmb_ppk2_sim_set_load` and so on) remain and do the same.
 
+Since 0.3.0 a simulator can also list **named parameters** (`parameters`, `get_number`, `set_number`,
+`get_text`, `set_text`; test with `LMB_HAS(sc, parameters)`): each `lmb_sim_parameter` has a stable name
+("ai0.signal.frequency"), a label, a group and a unit for a UI, a kind (number in [min, max], bool, choice
+index into `"a|b|c"`, text, or an action that `set_number` runs) and a read-only flag for readings. A
+family's own knobs (test signals, DMM readings, wiring, a manual clock for tests) then need no header and no
+code in the application: it builds its controls from the list. `lmb-tool sim --device ID [--set NAME=VALUE]`
+prints and sets them. Members a simulator does not have stay `NULL`.
+
 ## ABI and versioning
 
 - **One integer**, `LMB_ABI_VERSION` (2; 2 reshaped AnalogInput/AnalogOutput and added Counter,

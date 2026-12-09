@@ -31,6 +31,7 @@ static void usage(void)
 {
     fprintf(stderr,
             "usage: lmb-tool list [--no-sim | --sim-only]\n"
+            "       lmb-tool sim --device ID [--set NAME=VALUE]...   (a simulator's parameters)\n"
             "       lmb-tool info --device ID\n"
             "       lmb-tool selftest --device ID\n"
             "       lmb-tool stream --device ID [--seconds S] [--supply external|internal] [--volts V]\n"
@@ -236,6 +237,63 @@ typedef struct opts {
     int power, csv;
 } opts;
 
+/* A simulator's named parameters: apply --set NAME=VALUE (numbers, or text for TEXT parameters),
+ * then print every parameter with its value. */
+static int cmd_sim(lmb_device *dev, char **sets, int nsets)
+{
+    const lmb_sim_control *sc = NULL;
+    int rc = lmb_device_sim_control(dev, &sc);
+    if (rc != LMB_OK)
+        return fail("sim-control", rc);
+    if (!LMB_HAS(sc, parameters) || !sc->parameters) {
+        fprintf(stderr, "lmb-tool: this simulator has no named parameters\n");
+        return 1;
+    }
+    size_t n = 0;
+    rc = sc->parameters(sc->self, NULL, 0, &n);
+    if (rc != LMB_OK)
+        return fail("parameters", rc);
+    lmb_sim_parameter *ps = calloc(n ? n : 1, sizeof *ps);
+    if (!ps)
+        return fail("parameters", LMB_ERR_NO_MEM);
+    rc = sc->parameters(sc->self, ps, n, &n);
+    int status = rc == LMB_OK ? 0 : fail("parameters", rc);
+    for (int i = 0; status == 0 && i < nsets; i++) {
+        char name[64];
+        const char *eq = strchr(sets[i], '=');
+        if (!eq || (size_t)(eq - sets[i]) >= sizeof name) {
+            fprintf(stderr, "lmb-tool: --set NAME=VALUE, not '%s'\n", sets[i]);
+            status = 2;
+            break;
+        }
+        memcpy(name, sets[i], (size_t)(eq - sets[i]));
+        name[eq - sets[i]] = 0;
+        uint32_t kind = 0;
+        for (size_t k = 0; k < n; k++)
+            if (!strcmp(ps[k].name, name))
+                kind = ps[k].kind;
+        rc = kind == LMB_SIM_TEXT ? sc->set_text(sc->self, name, eq + 1) : sc->set_number(sc->self, name, atof(eq + 1));
+        if (rc != LMB_OK)
+            status = fail(name, rc);
+    }
+    for (size_t k = 0; status == 0 && k < n; k++) {
+        const lmb_sim_parameter *p = &ps[k];
+        if (p->kind == LMB_SIM_ACTION) {
+            printf("%s\t(action)\t%s\n", p->name, p->label);
+        } else if (p->kind == LMB_SIM_TEXT) {
+            char text[256] = "";
+            sc->get_text(sc->self, p->name, text, sizeof text);
+            printf("%s\t%s\t%s\n", p->name, text, p->label);
+        } else {
+            double v = 0;
+            sc->get_number(sc->self, p->name, &v);
+            printf("%s\t%.9g%s%s\t%s\n", p->name, v, p->unit[0] ? " " : "", p->unit, p->label);
+        }
+    }
+    free(ps);
+    return status;
+}
+
 static int cmd_stream(lmb_device *dev, const opts *o)
 {
     const lmb_power_supply *ps = NULL;
@@ -358,6 +416,8 @@ int main(int argc, char **argv)
     opts o = {NULL, 1.0, 0.0, LMB_SUPPLY_NONE, 0, 0};
     uint32_t flags = 0;
     const char *plugin_files[16];
+    char *sets[32];
+    int nsets = 0;
     int nplugin_files = 0, no_plugins = 0;
     for (int i = 2; i < argc; i++) {
         const char *a = argv[i];
@@ -385,6 +445,8 @@ int main(int argc, char **argv)
             flags |= LMB_ENUM_ONLY_SIMULATED;
         else if (!strcmp(a, "--plugin") && more && nplugin_files < 16)
             plugin_files[nplugin_files++] = argv[++i];
+        else if (!strcmp(a, "--set") && more && nsets < 32)
+            sets[nsets++] = argv[++i];
         else if (!strcmp(a, "--no-plugins"))
             no_plugins = 1;
         else {
@@ -394,8 +456,8 @@ int main(int argc, char **argv)
     }
     const int is_list = !strcmp(cmd, "list"), is_info = !strcmp(cmd, "info"), is_stream = !strcmp(cmd, "stream");
     const int is_selftest = !strcmp(cmd, "selftest"), is_plugins = !strcmp(cmd, "plugins"),
-              is_problems = !strcmp(cmd, "problems");
-    const int needs_device = is_info || is_stream || is_selftest;
+              is_problems = !strcmp(cmd, "problems"), is_sim = !strcmp(cmd, "sim");
+    const int needs_device = is_info || is_stream || is_selftest || is_sim;
     if (!is_list && !needs_device && !is_plugins && !is_problems) {
         usage();
         return 2;
@@ -434,7 +496,10 @@ int main(int argc, char **argv)
         if (rc != LMB_OK) {
             status = fail(o.device, rc);
         } else {
-            status = is_info ? cmd_info(dev) : is_selftest ? cmd_selftest(dev) : cmd_stream(dev, &o);
+            status = is_info       ? cmd_info(dev)
+                     : is_selftest ? cmd_selftest(dev)
+                     : is_sim      ? cmd_sim(dev, sets, nsets)
+                                   : cmd_stream(dev, &o);
             lmb_device_close(dev);
         }
     }
