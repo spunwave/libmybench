@@ -677,7 +677,7 @@ static p2dev *dev_new(void)
     d->linput = (lmb_logic_input){LMB_ABI_VERSION, sizeof d->linput, d, li_info, li_start, li_stop,
                                   li_read, li_stats};
     d->sctrl = (lmb_sim_control){LMB_ABI_VERSION, sizeof d->sctrl, d, sc_set_load, sc_drop, sc_disconnect,
-                                 sc_reconnect, sc_set_load_pulses};
+                                 sc_reconnect, sc_set_load_pulses, NULL, NULL, NULL, NULL, NULL};
     return d;
 }
 

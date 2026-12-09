@@ -4,7 +4,7 @@
 # libmybench: the open device library of MYBENCH. Plain C11, no Qt. Each device family is its
 # own target under drivers/, switched on and off with LIBMYBENCH_DRIVER_<FAMILY>.
 cmake_minimum_required(VERSION 3.16)
-project(libmybench VERSION 0.2.0 LANGUAGES C)
+project(libmybench VERSION 0.3.0 LANGUAGES C)
 
 set(CMAKE_AUTOMOC OFF)
 set(CMAKE_AUTORCC OFF)

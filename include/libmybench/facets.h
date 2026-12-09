@@ -598,6 +598,31 @@ typedef struct lmb_maintenance {
 /* ------------------------------------------------------------------------------------------ */
 /* SimControl: drives a simulated device, so an application and its tests need no family header */
 
+/** What a simulator parameter holds (lmb_sim_parameter.kind). */
+typedef enum lmb_sim_parameter_kind {
+    LMB_SIM_NUMBER = 1, /**< a real number in `unit`, within [min, max] */
+    LMB_SIM_BOOL = 2,   /**< 0 or 1 */
+    LMB_SIM_CHOICE = 3, /**< an index into `choices` ("sine|square|triangle") */
+    LMB_SIM_TEXT = 4,   /**< UTF-8 text (get_text / set_text) */
+    LMB_SIM_ACTION = 5  /**< write-only: set_number runs it, the value is its argument */
+} lmb_sim_parameter_kind;
+
+#define LMB_SIM_READ_ONLY 0x1u /**< lmb_sim_parameter.flags: a reading, not a knob */
+
+/** One knob of a simulator (frozen layout). */
+typedef struct lmb_sim_parameter {
+    char name[48];     /**< stable key, e.g. "ai0.signal.frequency" */
+    char label[64];    /**< for a UI, e.g. "Frequency" */
+    char group[32];    /**< for a UI, e.g. "AI 0 test signal" */
+    char unit[16];     /**< "Hz", "V", "" */
+    uint32_t kind;     /**< lmb_sim_parameter_kind */
+    uint32_t flags;    /**< LMB_SIM_READ_ONLY */
+    double min;        /**< NUMBER: range (min > max: unbounded) */
+    double max;
+    char choices[192]; /**< CHOICE: "|"-separated names */
+    uint32_t reserved[4];
+} lmb_sim_parameter;
+
 typedef struct lmb_sim_control {
     uint32_t abi_version;
     uint32_t size;
@@ -613,6 +638,22 @@ typedef struct lmb_sim_control {
     /** A repeating load: peak_a for duty (0..1) of every period_s seconds of the stream's timeline,
      *  base_a for the rest. Replaces set_load until set_load is called again. */
     int (*set_load_pulses)(void *self, double base_a, double peak_a, double period_s, double duty);
+
+    /* Named parameters (since 0.3.0; test with LMB_HAS): a simulator lists its own knobs (test
+     * signals, readings, wiring, a manual clock for tests...) so an application can drive any of
+     * them without family code. A name is lower-case words separated by dots ("ai0.signal.frequency").
+     * Numbers are in the unit given; booleans are 0/1; a choice is the index into `choices`. */
+    /** The parameters, in display order. Fills min(cap, total) entries; *count = total. */
+    int (*parameters)(void *self, lmb_sim_parameter *out, size_t cap, size_t *count);
+    /** Read a NUMBER, BOOL or CHOICE parameter. LMB_ERR_NOT_FOUND for an unknown name. */
+    int (*get_number)(void *self, const char *name, double *value);
+    /** Set a NUMBER, BOOL or CHOICE parameter, or run an ACTION (value: its argument). Out of range:
+     *  LMB_ERR_INVALID_ARG; READ_ONLY: LMB_ERR_UNSUPPORTED. */
+    int (*set_number)(void *self, const char *name, double value);
+    /** Read a TEXT parameter (UTF-8, truncated to cap - 1 bytes; LMB_ERR_INVALID_ARG if it did not fit). */
+    int (*get_text)(void *self, const char *name, char *out, size_t cap);
+    /** Set a TEXT parameter. */
+    int (*set_text)(void *self, const char *name, const char *value);
 } lmb_sim_control;
 
 /* ------------------------------------------------------------------------------------------ */
