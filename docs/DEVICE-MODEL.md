@@ -17,16 +17,18 @@ bindings and a WebAssembly build.
 | Header | Who includes it | What |
 |---|---|---|
 | `libmybench/device.h` | applications | context, enumeration, open/close, facet lookup, error codes, ABI version |
-| `libmybench/facets.h` | applications | the facet vtables: PowerSupply, CurrentStream, LogicInput, AnalogInput, AnalogOutput, DigitalIO |
+| `libmybench/facets.h` | applications | the facet vtables: PowerSupply, CurrentStream, LogicInput, AnalogInput, AnalogOutput, DigitalIO, Counter, FrequencyOutput, Dmm, Maintenance, SimControl |
 | `libmybench/driver.h` | drivers | the family interface, plus a mutex and a monotonic clock so drivers need no platform code |
-| `libmybench/ppk2_family.h` | the PPK2 family | its register function and the simulator controls |
+| `libmybench/plugin.h` | plugins | the plugin entry point `lmb_plugin_entry` and its description; `lmb_register_plugin` |
+| `libmybench/ppk2_family.h` | the PPK2 family | its plugin description, register function and the simulator controls |
 
 ## Using it
 
 ```c
 lmb_context *ctx;
 lmb_context_new(LMB_ABI_VERSION, &ctx);          // fails with LMB_ERR_ABI on a mismatch
-lmb_register_builtin_families(ctx);              // the only place that knows which families exist
+lmb_load_plugins(ctx, NULL, NULL);               // the families: lmb-ppk2, lmb-mybench-ni, ... (see Plugins)
+lmb_register_builtin_families(ctx);              // plus any compiled in (none where plugins are used)
 
 lmb_device_info list[16]; size_t n;
 lmb_enumerate(ctx, 0, list, 16, &n);             // id, family, name, serial, transport, facets
@@ -64,14 +66,17 @@ before opening anything.
 | PowerSupply (mode, voltage, output switch) | source / ammeter, 0.8 to 5 V, DUT gate | not controllable | implemented (PPK2) |
 | CurrentStream (current at a fixed rate) | 100 kS/s | - | implemented (PPK2) |
 | LogicInput (digital lines on the sample timeline) | D0 to D7 inside the sample word | - | implemented (PPK2) |
-| AnalogInput (channels, ranges, rate, finite or continuous, on-demand read) | - | AI0/AI1 at 200 kS/s, audio in | shape only |
-| AnalogOutput (same, regenerate or stream) | - | AO0/AO1, audio out | shape only |
-| DigitalIO (direction per line, write, read) | - | DIO 0 to 7 | shape only |
-| SimControl (load, pulsed load, lost samples, unplug, replug) | simulator only | simulator, later | implemented (PPK2 simulator) |
+| AnalogInput (channels with ranges and groups, rate, finite or continuous, on-demand read, state) | - | AI 0/1 (±10/±2 V), audio in (timed only) | implemented (myDAQ) |
+| AnalogOutput (same, regenerate or stream, wait for the end) | - | AO 0/1, audio out | implemented (myDAQ) |
+| DigitalIO (direction per line, write, read) | - | DIO 0 to 7 | implemented (myDAQ) |
+| Counter (edges, frequency, period, pulse width, semi-period, two-edge separation, encoders; pulse output) | - | one counter on DIO 0 to 4 | implemented (myDAQ) |
+| FrequencyOutput (a square wave on one line) | - | DIO 4, 6.25 kHz to 20 MHz | implemented (myDAQ) |
+| Dmm (functions, their ranges, one blocking reading with overload) | - | V, A, Ω, diode, continuity | implemented (myDAQ) |
+| Maintenance (reset, self-test, properties, calibration constants) | - | all four | implemented (myDAQ) |
+| SimControl (load, pulsed load, lost samples, unplug, replug) | simulator only | - | implemented (PPK2 simulator) |
 
-Not yet shaped, and added when the myDAQ adapter needs them: Counter (edge count, frequency, period,
-pulse width, encoders), Dmm (functions and ranges, one blocking reading), FrequencyOutput. They are new
-enum values and new headers; nothing existing changes.
+The myDAQ family ("mydaq") is the closed plugin lmb-mybench-ni; its simulator lives in that plugin
+too, like the PPK2's in lmb-ppk2.
 
 How the shapes follow the app's needs today (`mydaq::Device` in MYBENCH): an AI task is
 channels + range + rate + finite/continuous, a blocking read of `n` frames with a timeout, a reported
@@ -117,7 +122,8 @@ open device works again; restart a stream that was running). Hardware never has 
 
 ## ABI and versioning
 
-- **One integer**, `LMB_ABI_VERSION` (1). `lmb_context_new` takes the version the application was compiled
+- **One integer**, `LMB_ABI_VERSION` (2; 2 reshaped AnalogInput/AnalogOutput and added Counter,
+  FrequencyOutput, Dmm, Maintenance, the device problems and the plugins). `lmb_context_new` takes the version the application was compiled
   against and fails with `LMB_ERR_ABI` if the library's differs. `lmb_abi_version()` returns the library's.
   A driver passes its own version when it registers, and a facet vtable carries it too.
 - **Within a version the API only grows**: new functions, new enum values, new members at the **end** of a
@@ -203,11 +209,9 @@ state in `drv`) and the `lmb_device_info`. Then:
 
 1. **Facet vtables** live in your device struct and are returned from `facet`. Fill `abi_version` with
    `LMB_ABI_VERSION`, `size` with `sizeof` the struct, `self` with your state. Leave unsupported members NULL.
-2. **Register explicitly**: expose `int lmb_<family>_register(lmb_context *)` that fills an `lmb_family`
-   and calls `lmb_context_register_family`. There are no static constructors (they don't survive static
-   libraries or WebAssembly). In-tree families are added to `builtin/` (a definition and a link line);
-   a family from another repository (such as the closed myDAQ driver) is registered by the application, or
-   by that repository's own `libmybench::builtin`-like glue.
+2. **Ship it as a plugin** (next section): a `lmb_plugin` whose `new_family` fills your `lmb_family`.
+   The same description serves a static build: `lmb_register_plugin(ctx, lmb_<family>_plugin())`.
+   There are no static constructors (they don't survive static libraries or WebAssembly).
 3. **Ids** are yours: `"<family>:<something stable>"`, at most 63 bytes. `open` returns `LMB_ERR_NOT_FOUND`
    for an id that is not yours; the core asks the next family. The core refuses to open an id twice in one
    context (`LMB_ERR_BUSY`); your transport detects another program holding the port.
@@ -222,12 +226,43 @@ state in `drv`) and the `lmb_device_info`. Then:
 8. A family that cannot list (no permission to read the ports) returns an error from `enumerate`; the core
    skips it and still lists the others.
 
-A runtime-loaded plugin (option C in the architecture note) would be the same `lmb_family` handed over by a
-`dlopen`ed `lmb_<family>_register`; nothing here has to change for that, and nothing here builds it.
+9. **Devices you see but can't use** (another driver owns it, no permission, busy) are reported by the
+   optional `problems` member: `lmb_list_problems` collects them with a kind (`LMB_PROBLEM_*`), where
+   and why, so an application can explain instead of showing nothing.
+
+## Plugins
+
+libmybench contains no instrument code: every family is a plugin, one file `lmb-<name>.so`,
+`.dylib` or `.dll` (`plugin.h`):
+
+```c
+static int new_family(size_t index, lmb_family *out);    /* index 0, 1, ...: LMB_ERR_NOT_FOUND past the last */
+static const lmb_plugin plugin = { LMB_ABI_VERSION, sizeof(lmb_plugin), "ppk2", "0.2.0", "MPL-2.0", new_family };
+LMB_PLUGIN_EXPORT const lmb_plugin *lmb_plugin_entry(void) { return &plugin; }
+```
+
+- **Loading**: `lmb_load_plugins(ctx, dirs, &n)` loads every plugin file of these folders, in order:
+  `LMB_PLUGIN_PATH` (`:`, `;` on Windows), the application's `dirs`, next to the executable
+  (`plugins/`, `../lib/libmybench/plugins/`, macOS `../PlugIns/libmybench/`), the user's folder
+  (`~/.local/lib/libmybench/plugins`, `~/Library/Application Support/libmybench/plugins`,
+  `%LOCALAPPDATA%\libmybench\plugins`), then `<prefix>/lib/libmybench/plugins`. The first plugin of a
+  name wins; a later one of the same name, or a family name already taken, is skipped and reported.
+  `lmb_load_plugin` loads one file, `lmb_list_plugins` says what was found, loaded or skipped and why.
+- **Self-contained**: a plugin needs nothing from libmybench at run time (it links none of it) and
+  exports only `lmb_plugin_entry`. `libmybench_plugin()` in `cmake/LibmybenchModule.cmake` builds one
+  that way: no `lib` prefix, hidden visibility, an export list, LTO and strip in release builds.
+- **ABI**: the plugin's `abi_version` must equal the library's, or it is skipped (`LMB_ERR_ABI`).
+- **Never unloaded** while a context uses it; files are closed when the context is freed.
+- **WebAssembly** (no run-time loading) and static builds register the same description:
+  `lmb_register_plugin(ctx, lmb_ppk2_plugin())`; `libmybench::builtin` does that for the PPK2 when
+  plugins are off.
+
+The plugins MYBENCH ships: **lmb-ppk2** (this repository, MPL-2.0, built with the library) and
+**lmb-mybench-ni** (the NI myDAQ, closed, binary only). `lmb-tool plugins` lists what a build finds.
 
 ## The PPK2 family
 
-`drivers/ppk2/src/ppk2_family.c` adapts `ppk2_dev` (hardware) and the in-process simulator to the three
+The plugin lmb-ppk2: `drivers/ppk2/src/ppk2_family.c` adapts `ppk2_dev` (hardware) and the in-process simulator to the three
 stream and supply facets. Specific behaviour, all documented in `ppk2_family.h`:
 
 - Ids: `ppk2:<usb serial>` (the unit's two serial ports are one device; open tries the lower USB interface
