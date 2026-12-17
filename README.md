@@ -2,8 +2,8 @@
 
 The open device library of [MYBENCH](https://mybench.spunwave.com): plain C11, no Qt, a C ABI, and
 MPL-2.0 licensed (see [LICENSING.md](LICENSING.md)). It sits between the app (or the CLI, a headless
-MCP server, a web build, Python) and the device drivers. Each device family is one module under
-`drivers/`, built as its own library with its own tool.
+MCP server, a web build, Python) and the device drivers. It holds no driver: each device family is a
+plugin with its own repository.
 
 > Working name `libmybench-open`: the closed myDAQ driver has moved to `mybench-ni`, and this repository
 > takes the `libmybench` name once MYBENCH fetches the driver from its new place. Until the driver's
@@ -16,11 +16,14 @@ MCP server, a web build, Python) and the device drivers. Each device family is o
 |---|---|---|
 | `core` (`libmybench::core`) | the device model | registry, enumeration, open/close, capability facets, error codes, ABI version: plain C ABI, see [docs/DEVICE-MODEL.md](docs/DEVICE-MODEL.md) |
 | `builtin` (`libmybench::builtin`) | | `lmb_register_builtin_families`: families compiled in (only where plugins are off, e.g. WebAssembly) |
-| `drivers/ppk2` (plugin `lmb-ppk2`, `libmybench::ppk2`) | Nordic Power Profiler Kit II | the plugin lmb-ppk2 (ships with the library); protocol core, simulator, device layer on the serial transport, `.ppk2` files (read and write), `ppk2-tool`; family of the device model (PowerSupply, CurrentStream, LogicInput, plus a simulated PPK2 `sim:ppk2` with the SimControl facet); tested end to end against the simulator, not yet on hardware |
-| `transports/serial` (`libmybench::serial`) | USB CDC and other serial ports | list ports with their USB ids and interface (Linux sysfs, macOS IOKit, Windows SetupAPI), open raw with DTR, timed reads, exclusive use (busy detection) |
+| `tools` (`lmb-tool`) | | the generic command-line client |
+
+The PPK2 driver (plugin `lmb-ppk2`, its `.ppk2` file format, the serial transport and `ppk2-tool`) lives
+in its own repository since libmybench 0.4.0: [spunwave/mybench-ppk2](https://github.com/spunwave/mybench-ppk2).
+Its history up to libmybench 0.3.1 is there too (it was `drivers/ppk2/` here).
 
 Every family is a plugin, loaded at run time (`lmb_load_plugins`, see the Plugins section of
-[docs/DEVICE-MODEL.md](docs/DEVICE-MODEL.md)): lmb-ppk2 from this repository, and lmb-mybench-ni, the
+[docs/DEVICE-MODEL.md](docs/DEVICE-MODEL.md)): lmb-ppk2 ([mybench-ppk2](https://github.com/spunwave/mybench-ppk2)), and lmb-mybench-ni, the
 NI myDAQ (analog and digital I/O, counter, frequency output, DMM, calibration), a closed plugin
 distributed as a binary. Hot-plug is polled (`lmb_poll_events`: arrived, left, status changed). Planned: Web Serial, the RP2
 component tester, the DSP moved out of the app, and more file formats. The design and order of work are in
@@ -39,7 +42,7 @@ lmb_device_info list[16]; size_t n;
 lmb_enumerate(ctx, 0, list, 16, &n);          // id, family, name, serial, transport, facets mask
 
 lmb_device *dev;
-lmb_device_open(ctx, "sim:ppk2", &dev);       // a simulated PPK2 is always listed
+lmb_device_open(ctx, "sim:ppk2", &dev);       // a simulated PPK2, with lmb-ppk2 installed
 const lmb_current_stream *cs;
 lmb_device_current_stream(dev, &cs);          // LMB_ERR_NO_FACET if the device can't
 cs->start(cs->self);
@@ -92,36 +95,10 @@ ctest --test-dir build --output-on-failure
 
 | Option | Default | |
 |---|---|---|
-| `LIBMYBENCH_DRIVER_PPK2` | ON | the PPK2 module |
-| `LIBMYBENCH_TRANSPORT_SERIAL` | ON | the serial transport; without it the PPK2 module has no device layer (core, simulator and files only) |
-| `LIBMYBENCH_BUILD_TESTS` / `_TOOLS` | ON | unit tests, `ppk2-tool`, `lmb-tool` |
-| `LIBMYBENCH_FUZZ` | OFF | libFuzzer targets (clang): `ppk2_fuzz_meta`, `ppk2_fuzz_stream`, `ppk2_fuzz_file`; the library itself is instrumented too |
-| `BUILD_SHARED_LIBS` | OFF | shared libraries export only the public API (`lmb_*`, `ppk2_*`, `lmb_serial_*`) |
+| `LIBMYBENCH_BUILD_TESTS` / `_TOOLS` | ON | unit tests, `lmb-tool` |
+| `LIBMYBENCH_PLUGINS` | ON | the test plugin (plugin loading tests) |
+| `LIBMYBENCH_FUZZ` | OFF | instrumented build (clang, ASan/UBSan); the fuzz targets are in mybench-ppk2 |
+| `LIBMYBENCH_BUILTIN_PPK2` | OFF | compile the PPK2 family (target `libmybench::ppk2` of a parent project that adds mybench-ppk2) into `libmybench::builtin` |
+| `BUILD_SHARED_LIBS` | OFF | shared libraries export only the public API (`lmb_*`) |
 
-Use from CMake: `find_package(libmybench)` and link `libmybench::builtin` (the device model with every family built in), or one module, e.g. `libmybench::ppk2` (it brings `libmybench::core` and `libmybench::serial`). On Linux and macOS the core uses pthreads.
-
-`.ppk2` files are ZIP archives; the reader and writer use miniz 3.1.2 (MIT), vendored in `third_party/miniz/`
-and built into the library with hidden symbols.
-
-## ppk2-tool
-
-```sh
-ppk2-tool sim --seconds 1 --amps 2e-5 > capture.bin   # simulated capture (metadata + samples)
-ppk2-tool meta capture.bin                            # metadata, coefficients, fallbacks
-ppk2-tool decode capture.bin > capture.csv            # index,time_s,current_a,range,adc,logic,flags
-ppk2-tool decode --ppk2 capture.ppk2 capture.bin      # the same capture as a .ppk2 file
-ppk2-tool info capture.ppk2                           # rate, start time, records, minimap
-ppk2-tool export capture.ppk2 > capture.csv           # .ppk2 -> CSV
-
-ppk2-tool list                                        # PPK2 serial ports (USB interface, serial number)
-ppk2-tool capture --port /dev/ttyACM0 --mv 3300 --power --seconds 5 --ppk2 run.ppk2
-ppk2-tool sim-port --amps 2.5e-5                      # simulated PPK2 on a pseudo-terminal (not Windows):
-                                                      # prints its path, use it as --port
-```
-
-`capture` opens the port (exclusively), stops a stream left running by another program, reads the
-unit's calibration, sets the supply mode and voltage, powers the device under test if asked, and
-records at 100 kS/s; samples lost on the way are counted as gaps. Closing powers the DUT off.
-
-`decode` reads any raw byte capture of the measurement port, so a first hardware session can use a
-plain serial terminal to record bytes and decode them here.
+Use from CMake: `find_package(libmybench)` and link `libmybench::core` (or `libmybench::builtin`). On Linux and macOS the core uses pthreads.

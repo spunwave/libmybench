@@ -263,14 +263,14 @@ LMB_PLUGIN_EXPORT const lmb_plugin *lmb_plugin_entry(void) { return &plugin; }
 - **Never unloaded** while a context uses it; files are closed when the context is freed.
 - **WebAssembly** (no run-time loading) and static builds register the same description:
   `lmb_register_plugin(ctx, lmb_ppk2_plugin())`; `libmybench::builtin` does that for the PPK2 when
-  plugins are off.
+  `LIBMYBENCH_BUILTIN_PPK2` is on (a parent project that also adds mybench-ppk2).
 
-The plugins MYBENCH ships: **lmb-ppk2** (this repository, MPL-2.0, built with the library) and
+The plugins MYBENCH ships: **lmb-ppk2** ([spunwave/mybench-ppk2](https://github.com/spunwave/mybench-ppk2), MPL-2.0) and
 **lmb-mybench-ni** (the NI myDAQ, closed, binary only). `lmb-tool plugins` lists what a build finds.
 
 ## The PPK2 family
 
-The plugin lmb-ppk2: `drivers/ppk2/src/ppk2_family.c` adapts `ppk2_dev` (hardware) and the in-process simulator to the three
+The plugin lmb-ppk2 (repository mybench-ppk2): `src/ppk2_family.c` adapts `ppk2_dev` (hardware) and the in-process simulator to the three
 stream and supply facets. Specific behaviour, all documented in `ppk2_family.h`:
 
 - Ids: `ppk2:<usb serial>` (the unit's two serial ports are one device; open tries the lower USB interface

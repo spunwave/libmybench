@@ -1,18 +1,16 @@
 # SPDX-License-Identifier: MPL-2.0
 # SPDX-FileCopyrightText: 2026 Martin Dolez
 #
-# libmybench: the open device library of MYBENCH. Plain C11, no Qt. Each device family is its
-# own target under drivers/, switched on and off with LIBMYBENCH_DRIVER_<FAMILY>.
+# libmybench: the open device library of MYBENCH. Plain C11, no Qt. It holds no driver: every
+# device family is a plugin in its own repository (the PPK2: spunwave/mybench-ppk2).
 cmake_minimum_required(VERSION 3.16)
-project(libmybench VERSION 0.3.2 LANGUAGES C)
+project(libmybench VERSION 0.4.0 LANGUAGES C)
 
 set(CMAKE_AUTOMOC OFF)
 set(CMAKE_AUTORCC OFF)
 set(CMAKE_AUTOUIC OFF)
 
-option(LIBMYBENCH_DRIVER_PPK2 "Build the Nordic PPK2 driver" ON)
-option(LIBMYBENCH_PLUGINS "Build the drivers as plugins (lmb-<name>, installed to lib/libmybench/plugins)" ON)
-option(LIBMYBENCH_TRANSPORT_SERIAL "Build the serial-port transport (needed by the PPK2 device layer)" ON)
+option(LIBMYBENCH_PLUGINS "Build the test plugin (plugins are loaded at run time)" ON)
 option(LIBMYBENCH_BUILD_TESTS "Build the unit tests" ON)
 option(LIBMYBENCH_BUILD_TOOLS "Build the command-line tools" ON)
 option(LIBMYBENCH_WERROR "Treat warnings as errors" OFF)
@@ -46,8 +44,7 @@ endif()
 include(cmake/LibmybenchModule.cmake)
 
 if(LIBMYBENCH_FUZZ)
-    # Fuzzing builds instrument every object, and a plugin cannot carry the sanitizer runtime: the
-    # families are compiled in instead (libmybench::builtin).
+    # Fuzzing builds instrument every object, and a plugin cannot carry the sanitizer runtime.
     set(LIBMYBENCH_PLUGINS OFF)
     # Coverage feedback from the library code itself, not only from the fuzz harnesses.
     add_compile_options(-fsanitize=fuzzer-no-link)
@@ -67,25 +64,7 @@ if(LIBMYBENCH_BUILD_TESTS)
     enable_testing()
 endif()
 
-# Vendored miniz (MIT): ZIP for file formats. An object library, built without our warning flags
-# and linked into the modules that need it, so it is never a separate library to install.
-add_library(libmybench_miniz OBJECT third_party/miniz/miniz.c)
-target_include_directories(libmybench_miniz PRIVATE third_party/miniz)
-target_compile_definitions(libmybench_miniz PRIVATE MINIZ_NO_ZLIB_COMPATIBLE_NAMES _LARGEFILE64_SOURCE)
-set_target_properties(libmybench_miniz PROPERTIES POSITION_INDEPENDENT_CODE ON C_VISIBILITY_PRESET hidden)
-if(MSVC)
-    target_compile_options(libmybench_miniz PRIVATE /w)
-else()
-    target_compile_options(libmybench_miniz PRIVATE -w)
-endif()
-
 add_subdirectory(core)
-if(LIBMYBENCH_TRANSPORT_SERIAL)
-    add_subdirectory(transports/serial)
-endif()
-if(LIBMYBENCH_DRIVER_PPK2)
-    add_subdirectory(drivers/ppk2)
-endif()
 add_subdirectory(builtin)
 if(LIBMYBENCH_BUILD_TOOLS)
     add_subdirectory(tools)
