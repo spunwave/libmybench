@@ -61,7 +61,18 @@ static void take_input(sim_port *p, const uint8_t *data, size_t n)
     }
 }
 
-/* Write all of buf unless asked to stop. */
+static void read_input(sim_port *p)
+{
+    uint8_t in[256];
+    const ssize_t n = read(p->master, in, sizeof in);
+    if (n > 0)
+        take_input(p, in, (size_t)n);
+}
+
+/* Write all of buf unless asked to stop. While the other side does not read (a full pseudo-terminal,
+ * quickly on macOS), commands are still taken, as a PPK2 takes them while it streams: otherwise
+ * "stop" and "DUT off" from a client that closed the port would wait behind samples nobody reads.
+ * Once the simulator no longer samples, what is left is dropped, as the device stops sending. */
 static void put(sim_port *p, const uint8_t *buf, size_t n)
 {
     while (n && !p->stop) {
@@ -73,24 +84,30 @@ static void put(sim_port *p, const uint8_t *buf, size_t n)
         }
         if (w < 0 && errno != EAGAIN && errno != EINTR)
             return;
-        struct pollfd pf = {p->master, POLLOUT, 0};
+        struct pollfd pf = {p->master, POLLOUT | POLLIN, 0};
         poll(&pf, 1, 20);
+        if (pf.revents & POLLIN) {
+            read_input(p);
+            int gate = 0, sampling = 1;
+            ppk2_supply supply;
+            unsigned mv = 0;
+            ppk2_sim_state(p->sim, &gate, &sampling, &supply, &mv);
+            if (!sampling)
+                return;
+        }
     }
 }
 
 static void *serve(void *arg)
 {
     sim_port *p = arg;
-    uint8_t in[256], out[16384];
+    uint8_t out[16384];
     double last = now_s();
     while (!p->stop) {
         struct pollfd pf = {p->master, POLLIN, 0};
         poll(&pf, 1, 2);
-        if (pf.revents & POLLIN) {
-            const ssize_t n = read(p->master, in, sizeof in);
-            if (n > 0)
-                take_input(p, in, (size_t)n);
-        }
+        if (pf.revents & POLLIN)
+            read_input(p);
         const double t = now_s();
         double due = (t - last) * PPK2_SAMPLE_RATE + p->carry;
         last = t;
