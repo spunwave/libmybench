@@ -27,4 +27,5 @@ if(LIBMYBENCH_BUILD_TESTS)
     libmybench_warnings(plugin_tests)
     add_dependencies(plugin_tests lmb_test_plugin)
     add_test(NAME plugin COMMAND plugin_tests $<TARGET_FILE:lmb_test_plugin> ${CMAKE_CURRENT_BINARY_DIR}/test-plugins)
+    set_tests_properties(plugin PROPERTIES TIMEOUT 60)   # a loader waiting on a message box fails, not hangs
 endif()
