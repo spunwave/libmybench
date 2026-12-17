@@ -121,6 +121,33 @@ static void test_load_errors(const char *dir)
     lmb_context_free(ctx);
 }
 
+/* A file named like a plugin that is no library is refused, and the call returns (on Windows the
+ * loader would otherwise wait on a "Bad Image" message box). */
+static void test_load_not_a_library(const char *dir)
+{
+#if defined(_WIN32)
+    const char *suffix = ".dll";
+#elif defined(__APPLE__)
+    const char *suffix = ".dylib";
+#else
+    const char *suffix = ".so";
+#endif
+    char path[1024];
+    snprintf(path, sizeof path, "%s/lmb-not-a-library%s", dir, suffix);
+    FILE *f = fopen(path, "wb");
+    CHECK(f != NULL);
+    if (!f)
+        return;
+    fputs("not a library", f);
+    fclose(f);
+    lmb_context *ctx = new_ctx();
+    lmb_plugin_info info;
+    CHECK(lmb_load_plugin(ctx, path, &info) == LMB_ERR_IO);
+    CHECK(info.status == LMB_ERR_IO);
+    lmb_context_free(ctx);
+    remove(path);
+}
+
 static void test_load_dir(const char *dir)
 {
     lmb_context *ctx = new_ctx();
@@ -219,6 +246,7 @@ int main(int argc, char **argv)
     test_load_file(argv[1]);
     test_load_errors(argv[2]);
     test_load_dir(argv[2]);
+    test_load_not_a_library(argv[2]);
     test_static();
     printf("%d checks, %d failures\n", g_checks, g_failures);
     return g_failures ? 1 : 0;

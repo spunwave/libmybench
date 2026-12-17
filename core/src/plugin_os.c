@@ -130,8 +130,14 @@ void *lmb_os_dl_open(const char *path)
     wchar_t *w = widen(path);
     if (!w)
         return NULL;
-    /* The plugin's own folder is searched for its dependencies (libusb next to it). */
+    /* The plugin's own folder is searched for its dependencies (libusb next to it). A file that is
+     * no library (or a broken one) must fail, not open Windows' "Bad Image" message box: nobody may
+     * be there to close it, and the call waits for it. */
+    DWORD old_mode = 0;
+    const BOOL quiet = SetThreadErrorMode(SEM_FAILCRITICALERRORS | SEM_NOOPENFILEERRORBOX, &old_mode);
     HMODULE h = LoadLibraryExW(w, NULL, LOAD_LIBRARY_SEARCH_DLL_LOAD_DIR | LOAD_LIBRARY_SEARCH_DEFAULT_DIRS);
+    if (quiet)
+        SetThreadErrorMode(old_mode, NULL);
     free(w);
     return (void *)h;
 }
